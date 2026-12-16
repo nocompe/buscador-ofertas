@@ -1,8 +1,11 @@
-"""Buscador diario de ofertas de prácticas y puestos junior, con bot de Telegram abierto.
+"""Buscador diario de prácticas de sistemas y desarrollo, con bot de Telegram abierto.
 
-- `python buscar.py`: revisa suscripciones, busca en Computrabajo y Remotive, la IA
-  (Gemini) puntúa las ofertas nuevas y envía las de 70+ a todos los suscritos.
+- `python buscar.py`: atiende /start y /stop, busca prácticas en Computrabajo, lee
+  cada oferta nueva, la IA (Gemini) la resume y puntúa, y envía las de 70+ a todos.
 - `python buscar.py suscripciones`: solo atiende /start y /stop del bot.
+
+Variables útiles para probar: PRUEBA=1 (no envía ni guarda), SOLO_DUENO=1 (envía
+solo al dueño y no guarda nada).
 
 Estado en el repo: vistas.json (ofertas ya vistas), ofertas.csv (enviadas),
 suscriptores.json (quién recibe y hasta qué mensaje del bot se leyó).
@@ -15,49 +18,65 @@ import re
 import sys
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
 PAGINAS_COMPUTRABAJO = [
     "https://pe.computrabajo.com/trabajo-de-practicante-de-sistemas-en-lima",
+    "https://pe.computrabajo.com/trabajo-de-practicante-de-sistemas-en-lima?p=2",
     "https://pe.computrabajo.com/trabajo-de-practicante-desarrollador",
-    "https://pe.computrabajo.com/trabajo-de-desarrollador-junior-en-lima",
+    "https://pe.computrabajo.com/trabajo-de-practicante-de-desarrollo-de-software-en-lima",
+    "https://pe.computrabajo.com/trabajo-de-practicante-de-programacion",
+    "https://pe.computrabajo.com/trabajo-de-practicante-de-ti-en-lima",
+    "https://pe.computrabajo.com/trabajo-de-practicante-ingenieria-de-sistemas",
 ]
-REMOTIVE = "https://remotive.com/api/remote-jobs?category=software-development&search=junior&limit=50"
-ZONAS_REMOTAS = re.compile(r"worldwide|anywhere|latam|latin america|americas|south america|peru|perú", re.I)
+
+ES_PRACTICA = re.compile(r"practicante|pr[áa]ctica|pasante|trainee|intern|becari|fresh graduate|reci[ée]n egresad", re.I)
+ES_TI = re.compile(r"sistem|software|desarroll|program|inform[áa]t|tecnolog|\bti\b|t\.i|\bit\b|datos|data|web|soporte|"
+                   r"redes|computaci|automatiz|ciber|seguridad de la informaci|full ?stack|front|back|m[óo]vil|qa\b|"
+                   r"analista|base de datos|sql|python|java|php|cloud|devops|bi\b|power bi", re.I)
+OTRA_CARRERA = re.compile(r"contab|financ|administraci[óo]n|hse|sst|seguridad y salud|\biso\b|gesti[óo]n de calidad|"
+                          r"ventas|comercial|marketing|recursos humanos|rr\.?\s?hh|legal|derecho|enfermer|psicolog|"
+                          r"industrial|civil|ambiental|minas|mec[áa]nic|el[ée]ctric|log[íi]stic|almac[ée]n|textil|"
+                          r"producci[óo]n|arquitect|dise[ñn]o gr[áa]fico|comunicaci", re.I)
 
 PUNTAJE_MINIMO = 70
-MAXIMO_PARA_IA = 80
-MAXIMO_VISTAS = 5000
+MAXIMO_A_LEER = 40
+MAXIMO_TARJETAS = 10
+MAXIMO_VISTAS = 6000
 
-PERFIL = """Eres un reclutador de TI en Lima, Perú. Evalúas qué tan bien encaja cada oferta de trabajo con este perfil buscado.
-
-PERFIL: estudiante de Ingeniería de Sistemas en Lima (vive en Ate), con algo de experiencia como desarrollador en un ERP con Laravel y en apps móviles con Flutter.
-Tecnologías: PHP, Laravel, MySQL, JavaScript, HTML/CSS, Flutter, Dart, Firebase, Git/GitHub, integración de APIs e IA.
-Busca: prácticas preprofesionales o puesto junior en desarrollo de software, soporte o sistemas. En Lima (presencial o híbrido) o 100% remoto.
+PERFIL = """Eres un orientador de prácticas profesionales de TI en Lima, Perú. Recibes convocatorias publicadas en Computrabajo y debes evaluarlas para estudiantes y recién egresados de Ingeniería de Sistemas, Informática, Software y carreras afines que buscan PRÁCTICAS (preprofesionales o profesionales) en Lima o remoto.
 
 PUNTAJE (0-100):
-- 85-100: práctica o junior de desarrollo en Lima o remoto, y pide tecnologías del perfil.
-- 70-84: práctica o junior de TI/sistemas razonable aunque pida otras tecnologías.
-- 50-69: relacionado pero con dudas (piden algo de experiencia, otra ciudad, poca información).
-- Menos de 50: senior, más de 2 años de experiencia, otra carrera, fuera de Perú sin remoto, o que no es una oferta.
+- 90-100: práctica de desarrollo de software, web, móvil, datos, IA o automatización, en Lima o remoto.
+- 75-89: práctica de TI: soporte, redes, infraestructura, sistemas, BI, QA, ciberseguridad.
+- 60-74: práctica donde TI es solo una parte (por ejemplo administración y sistemas), o con requisitos dudosos.
+- Menos de 60: no es una práctica (empleo regular o junior con experiencia obligatoria), es para otra carrera (industrial, contabilidad, HSE, ISO, administración, etc.) o es fuera de Lima sin opción remota.
 
-REGLAS:
-- Devuelve solo los elementos con puntaje de 50 o más.
-- Copia la url exactamente como viene. No inventes empresa, ubicación ni tecnologías: si no se sabe, deja el texto vacío.
-- motivo: una frase corta en español que describa la oferta (qué puesto es, qué piden, modalidad o sueldo si se sabe). No hables del candidato.
-- Si ninguna sirve, devuelve una lista vacía."""
+CÓMO LLENAR LOS CAMPOS (en español, claro y breve):
+- titulo: el nombre del puesto bien escrito (mayúsculas normales, sin el distrito).
+- empresa: el nombre comercial corto (por ejemplo "SONDA", no la razón social completa). Si es confidencial, "Empresa confidencial".
+- ubicacion: distrito y ciudad, por ejemplo "San Isidro, Lima".
+- modalidad: presencial, híbrido, remoto o no indica.
+- tipo_practica: preprofesional (estudiantes), profesional (egresados) o no indica.
+- sueldo: como "S/ 1,300 al mes"; vacío si no se indica.
+- horario: por ejemplo "L-V 8am-5pm" o "Medio tiempo"; vacío si no se indica.
+- resumen: 1 o 2 frases sobre qué hará el practicante.
+- tecnologias: hasta 6 herramientas o lenguajes concretos que piden, separados por coma; vacío si no mencionan.
+- requisitos: 1 frase con lo clave (ciclo o grado, carrera, disponibilidad).
+- No inventes datos: si algo no aparece, déjalo vacío.
+- Usa toda la escala: no repitas el mismo puntaje en todas; diferencia según qué tan de desarrollo/TI es la práctica y qué tan clara es la oferta.\n- Copia la url exactamente como viene. Devuelve todas las ofertas recibidas, cada una con su puntaje."""
 
 BIENVENIDA = (
-    "<b>👋 ¡Listo, ya estás suscrito!</b>\n\n"
-    "Cada mañana te llegarán ofertas de <b>prácticas y puestos junior de sistemas y desarrollo</b> en Lima "
-    "(y algunas remotas), elegidas por una IA entre las publicadas en Computrabajo y Remotive.\n\n"
-    "Si un día no hay ofertas buenas nuevas, no te llega mensaje.\n"
-    "Para dejar de recibirlas, escribe /stop."
+    "👋 <b>¡Hola! Ya estás suscrito</b>\n\n"
+    "Cada mañana te llegarán <b>prácticas de sistemas, desarrollo y TI en Lima</b>, elegidas por una IA "
+    "entre las nuevas de Computrabajo, con sueldo, requisitos y un botón para postular.\n\n"
+    "📭 Si un día no hay prácticas buenas nuevas, no te llega mensaje.\n"
+    "✋ Para dejar de recibirlas escribe /stop."
 )
-DESPEDIDA = "Listo, ya no recibirás más ofertas. Si quieres volver, escribe /start."
-AYUDA = "Soy un bot que envía ofertas de prácticas y empleos junior de sistemas cada mañana.\n\n/start para suscribirte\n/stop para darte de baja"
+DESPEDIDA = "Listo, ya no recibirás más prácticas. Si quieres volver, escribe /start. 👋"
+AYUDA = ("🤖 Envío cada mañana prácticas de sistemas, desarrollo y TI en Lima.\n\n"
+         "/start para suscribirte\n/stop para darte de baja")
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36"
 AQUI = os.path.dirname(os.path.abspath(__file__))
@@ -65,12 +84,15 @@ ARCHIVO_VISTAS = os.path.join(AQUI, "vistas.json")
 ARCHIVO_HISTORIAL = os.path.join(AQUI, "ofertas.csv")
 ARCHIVO_SUSCRIPTORES = os.path.join(AQUI, "suscriptores.json")
 LIMA = timezone(timedelta(hours=-5))
-CAMPOS_CSV = ["fecha", "puntaje", "titulo", "empresa", "ubicacion", "modalidad", "motivo", "url", "estado"]
+CAMPOS_CSV = ["fecha", "puntaje", "titulo", "empresa", "ubicacion", "modalidad", "tipo_practica", "sueldo",
+              "horario", "resumen", "tecnologias", "requisitos", "publicada", "url", "estado"]
+MESES = ["", "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre",
+         "octubre", "noviembre", "diciembre"]
 
 
 # ---------- utilidades ----------
 
-def pedir(url, datos=None, cabeceras=None, intentos=3):
+def pedir(url, datos=None, cabeceras=None, intentos=3, espera=120):
     cab = {"User-Agent": UA, "Accept-Language": "es-PE,es;q=0.9"}
     cab.update(cabeceras or {})
     cuerpo = json.dumps(datos).encode() if datos is not None else None
@@ -79,16 +101,16 @@ def pedir(url, datos=None, cabeceras=None, intentos=3):
     for intento in range(1, intentos + 1):
         try:
             req = urllib.request.Request(url, data=cuerpo, headers=cab)
-            with urllib.request.urlopen(req, timeout=90) as r:
+            with urllib.request.urlopen(req, timeout=espera) as r:
                 return r.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as e:
             if 400 <= e.code < 500 and e.code != 429:
                 raise
-            print(f"  ! {url.split('?')[0][:60]} intento {intento}: {e}")
+            print(f"  ! {url.split('?')[0][-60:]} intento {intento}: {e}")
         except (urllib.error.URLError, TimeoutError) as e:
-            print(f"  ! {url.split('?')[0][:60]} intento {intento}: {e}")
+            print(f"  ! {url.split('?')[0][-60:]} intento {intento}: {e}")
         if intento == intentos:
-            raise RuntimeError(f"No se pudo leer {url.split('?')[0][:60]}")
+            raise RuntimeError(f"No se pudo leer {url.split('?')[0][-60:]}")
         time.sleep(3 * intento)
 
 
@@ -110,6 +132,11 @@ def buscar(patron, s):
     return texto(m.group(1)) if m else ""
 
 
+def hoy_bonito():
+    d = datetime.now(LIMA)
+    return f"{d.day} de {MESES[d.month]}"
+
+
 # ---------- Telegram ----------
 
 class Bot:
@@ -119,15 +146,19 @@ class Bot:
     def llamar(self, metodo, datos):
         return json.loads(pedir(self.base + metodo, datos))
 
-    def enviar(self, chat_id, texto_html):
+    def enviar(self, chat_id, texto_html, boton=None, silencioso=False):
         """Devuelve False si el usuario bloqueó el bot o el chat ya no existe."""
+        datos = {"chat_id": chat_id, "text": texto_html, "parse_mode": "HTML",
+                 "disable_web_page_preview": True, "disable_notification": silencioso}
+        if boton:
+            datos["reply_markup"] = {"inline_keyboard": [[{"text": boton[0], "url": boton[1]}]]}
         try:
-            self.llamar("sendMessage", {"chat_id": chat_id, "text": texto_html, "parse_mode": "HTML",
-                                        "disable_web_page_preview": True})
+            self.llamar("sendMessage", datos)
+            time.sleep(0.4)
             return True
         except urllib.error.HTTPError as e:
             if e.code in (400, 403):
-                print(f"  ! chat {chat_id} no disponible ({e.code}), se da de baja")
+                print(f"  ! chat {chat_id} no disponible ({e.code})")
                 return False
             raise
 
@@ -158,10 +189,10 @@ def atender_suscripciones(bot, estado, dueno):
             bot.enviar(chat_id, BIENVENIDA)
             if not ya_estaba:
                 nuevos += 1
-                ultimas = ultimas_ofertas()
+                ultimas = ultimas_ofertas(5)
                 if ultimas:
-                    for msg in armar_mensajes(ultimas, "<b>📌 Mientras tanto, estas son las últimas ofertas encontradas:</b>"):
-                        bot.enviar(chat_id, msg)
+                    enviar_resumen(bot, chat_id, ultimas,
+                                   f"📌 <b>Mientras tanto, estas son las últimas {len(ultimas)} prácticas encontradas</b> 👇")
         elif comando in ("/stop", "/baja"):
             if chat_id != dueno:
                 estado["chats"].pop(chat_id, None)
@@ -172,128 +203,206 @@ def atender_suscripciones(bot, estado, dueno):
     return estado
 
 
-def enviar_a_todos(bot, estado, mensajes, dueno):
-    enviados = 0
-    for chat_id in list(estado["chats"]):
-        ok = all(bot.enviar(chat_id, m) for m in mensajes)
-        if ok:
-            enviados += 1
-        elif chat_id != dueno:
-            estado["chats"].pop(chat_id, None)
-        time.sleep(0.05)
-    print(f"Resumen enviado a {enviados} personas")
+# ---------- mensajes ----------
+
+def tarjeta(o, n):
+    e = lambda s: html.escape(str(s or "").strip(), quote=False)
+    util = lambda x: x and str(x).strip() and str(x).strip().lower() not in ("no indica", "-", "n/a")
+    try:
+        p = int(round(float(o.get("puntaje") or 0)))
+    except ValueError:
+        p = 0
+    barra = "▰" * round(p / 10) + "▱" * (10 - round(p / 10))
+    lineas = [f"<b>{n}. {e(o['titulo'])}</b>"]
+    if util(o.get("empresa")):
+        lineas.append(f"🏢 {e(o['empresa'])}")
+    lugar = [x for x in (o.get("ubicacion"), o.get("modalidad")) if util(x)]
+    if lugar:
+        lineas.append("📍 " + " · ".join(e(x).capitalize() if i else e(x) for i, x in enumerate(lugar)))
+    pago = [x for x in (o.get("sueldo"), ("Práctica " + str(o["tipo_practica"])) if util(o.get("tipo_practica")) else "") if util(x)]
+    if pago:
+        lineas.append("💰 " + " · ".join(e(x) for x in pago))
+    if util(o.get("horario")):
+        lineas.append(f"🕒 {e(o['horario'])}")
+    if util(o.get("publicada")):
+        pub = str(o["publicada"]).lower().replace("(actualizada)", "").strip()
+        lineas.append(f"🗓️ Publicada {'el ' if pub[:1].isdigit() else ''}{e(pub)}")
+    if p:
+        lineas.append(f"⭐ <b>{p}/100</b>  {barra}")
+    cuerpo = []
+    if util(o.get("resumen")):
+        cuerpo.append(f"📝 {e(o['resumen'])}")
+    if util(o.get("tecnologias")):
+        cuerpo.append(f"🧰 <b>Tecnologías:</b> {e(o['tecnologias'])}")
+    if util(o.get("requisitos")):
+        cuerpo.append(f"✅ <b>Piden:</b> {e(o['requisitos'])}")
+    return "\n".join(lineas) + ("\n\n" + "\n".join(cuerpo) if cuerpo else "")
+
+
+def enviar_resumen(bot, chat_id, ofertas, encabezado):
+    if not bot.enviar(chat_id, encabezado):
+        return False
+    for n, o in enumerate(ofertas[:MAXIMO_TARJETAS], 1):
+        if not bot.enviar(chat_id, tarjeta(o, n), boton=("📨 Ver oferta y postular", o["url"]), silencioso=True):
+            return False
+    resto = ofertas[MAXIMO_TARJETAS:]
+    if resto:
+        e = lambda s: html.escape(str(s or ""), quote=True)
+        lista = "\n".join(f'• <a href="{e(o["url"])}">{e(o["titulo"])}</a> · {e(o.get("empresa"))}' for o in resto)
+        bot.enviar(chat_id, f"<b>➕ {len(resto)} prácticas más:</b>\n\n{lista}", silencioso=True)
+    return True
+
+
+def encabezado_diario(ofertas):
+    top = sum(1 for o in ofertas if float(o.get("puntaje") or 0) >= 90)
+    linea_top = f"\n🔥 {top} de desarrollo con muy buen encaje" if top else ""
+    return (f"☀️ <b>¡Buenos días! Prácticas del {hoy_bonito()}</b>\n\n"
+            f"Encontré <b>{len(ofertas)} prácticas nuevas</b> de sistemas y desarrollo en Lima.{linea_top}\n"
+            f"<i>Van de mejor a peor; toca el botón de cada una para postular</i> 👇")
 
 
 # ---------- fuentes ----------
 
-def computrabajo():
-    ofertas = []
+def listado_computrabajo():
+    ofertas, urls = [], set()
     for pagina in PAGINAS_COMPUTRABAJO:
         try:
             contenido = pedir(pagina)
-        except Exception as e:
-            print(f"  ! {pagina}: {e}")
+        except Exception as ex:
+            print(f"  ! {pagina}: {ex}")
             continue
         for bloque in contenido.split('<article class="box_offer')[1:]:
             a = re.search(r'<a[^>]*class="js-o-link[^"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', bloque, re.S)
             if not a:
                 continue
-            sueldo = buscar(r'i_salary"></span>(.*?)</span>', bloque)
-            fecha = buscar(r'<p class="fs13 fc_aux mt15">(.*?)</p>', bloque)
+            url = "https://pe.computrabajo.com" + a.group(1).split("#")[0]
+            if url in urls:
+                continue
+            urls.add(url)
             ofertas.append({
-                "url": "https://pe.computrabajo.com" + a.group(1).split("#")[0],
+                "url": url,
                 "titulo": texto(a.group(2)),
                 "empresa": buscar(r"offer-grid-article-company-url[^>]*>(.*?)</a>", bloque),
                 "ubicacion": buscar(r'<p class="fs16 fc_base mt5">\s*<span class="mr10">(.*?)</span>', bloque),
-                "descripcion": " · ".join(x for x in (sueldo, fecha) if x),
+                "sueldo": buscar(r'i_salary"></span>(.*?)</span>', bloque),
+                "publicada": buscar(r'<p class="fs13 fc_aux mt15">(.*?)</p>', bloque),
             })
-        time.sleep(2)
-    print(f"Computrabajo: {len(ofertas)} ofertas")
+        time.sleep(1.5)
+    print(f"Computrabajo: {len(ofertas)} ofertas distintas")
     return ofertas
 
 
-def remotive():
+EN_LIMA = re.compile(r"lima|callao|remot", re.I)
+MESES_NUM = {m: i for i, m in enumerate(MESES) if m}
+MAXIMO_DIAS = 21
+
+
+def dias_publicada(publicada):
+    """Días desde la publicación según el texto de Computrabajo; None si no se entiende."""
+    t = (publicada or "").lower()
+    if "hora" in t or "minuto" in t or "hoy" in t:
+        return 0
+    if "ayer" in t:
+        return 1
+    if "más de 30" in t or "mas de 30" in t:
+        return 31
+    m = re.search(r"hace\s+(\d+)\s+d[íi]a", t)
+    if m:
+        return int(m.group(1))
+    m = re.search(r"(\d{1,2})\s+de\s+([a-z]+)", t)
+    if m and m.group(2) in MESES_NUM:
+        hoy = datetime.now(LIMA).date()
+        fecha = hoy.replace(month=MESES_NUM[m.group(2)], day=int(m.group(1)))
+        if fecha > hoy:
+            fecha = fecha.replace(year=hoy.year - 1)
+        return (hoy - fecha).days
+    return None
+
+
+def parece_practica_ti(o):
+    t = o["titulo"]
+    if not ES_PRACTICA.search(t):
+        return False
+    if OTRA_CARRERA.search(t) and not ES_TI.search(t):
+        return False
+    if not EN_LIMA.search(o.get("ubicacion", "") + " " + t):
+        return False
+    dias = dias_publicada(o.get("publicada"))
+    return dias is None or dias <= MAXIMO_DIAS
+
+
+def leer_detalle(o):
     try:
-        datos = json.loads(pedir(REMOTIVE))
-    except Exception as e:
-        print(f"  ! Remotive: {e}")
-        return []
-    ofertas = [{
-        "url": j["url"],
-        "titulo": j.get("title", ""),
-        "empresa": j.get("company_name", ""),
-        "ubicacion": "Remoto: " + j.get("candidate_required_location", ""),
-        "descripcion": texto(j.get("description", ""))[:300],
-    } for j in datos.get("jobs", []) if ZONAS_REMOTAS.search(j.get("candidate_required_location", ""))]
-    print(f"Remotive: {len(ofertas)} ofertas")
-    return ofertas
+        s = pedir(o["url"])
+    except Exception as ex:
+        print(f"  ! detalle: {ex}")
+        return ""
+    i = s.find("Descripción de la oferta")
+    if i < 0:
+        return ""
+    fin = min(x for x in (s.find("Palabras clave", i), s.find("posSticky_m", i), i + 20000) if x > 0)
+    return texto(s[i:fin])[:1800]
 
 
 # ---------- IA ----------
 
 def evaluar_con_ia(ofertas, clave):
     modelo = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
+    s = lambda: {"type": "STRING"}
     esquema = {
         "type": "OBJECT",
         "properties": {"ofertas": {"type": "ARRAY", "items": {
             "type": "OBJECT",
             "properties": {
-                "url": {"type": "STRING"}, "titulo": {"type": "STRING"}, "empresa": {"type": "STRING"},
-                "ubicacion": {"type": "STRING"},
+                "url": s(), "titulo": s(), "empresa": s(), "ubicacion": s(),
                 "modalidad": {"type": "STRING", "enum": ["presencial", "híbrido", "remoto", "no indica"]},
-                "puntaje": {"type": "NUMBER"}, "tecnologias": {"type": "STRING"}, "motivo": {"type": "STRING"},
+                "tipo_practica": {"type": "STRING", "enum": ["preprofesional", "profesional", "no indica"]},
+                "sueldo": s(), "horario": s(), "resumen": s(), "tecnologias": s(), "requisitos": s(),
+                "puntaje": {"type": "NUMBER"},
             },
-            "required": ["url", "titulo", "puntaje", "motivo"],
+            "required": ["url", "titulo", "puntaje", "resumen"],
         }}},
         "required": ["ofertas"],
     }
+    entrada = [{k: o.get(k, "") for k in ("url", "titulo", "empresa", "ubicacion", "sueldo", "detalle")} for o in ofertas]
     cuerpo = {
         "systemInstruction": {"parts": [{"text": PERFIL}]},
         "contents": [{"role": "user", "parts": [{"text":
-            f"Evalúa estas ofertas encontradas hoy ({len(ofertas)} en total):\n\n" + json.dumps(ofertas, ensure_ascii=False)}]}],
-        "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json", "responseSchema": esquema},
+            f"Evalúa estas {len(entrada)} convocatorias:\n\n" + json.dumps(entrada, ensure_ascii=False)}]}],
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 20000,
+                             "responseMimeType": "application/json", "responseSchema": esquema},
     }
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent"
-    respuesta = json.loads(pedir(url, cuerpo, {"x-goog-api-key": clave}))
-    partes = respuesta["candidates"][0]["content"]["parts"]
-    return json.loads("".join(p.get("text", "") for p in partes))["ofertas"]
+    modelos = [modelo] + [m for m in ("gemini-flash-latest", "gemini-flash-lite-latest", "gemini-2.5-flash") if m != modelo]
+    for ronda in range(2):
+        for m in modelos:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
+            try:
+                respuesta = json.loads(pedir(url, cuerpo, {"x-goog-api-key": clave}, intentos=2, espera=300))
+                partes = respuesta["candidates"][0]["content"]["parts"]
+                print(f"IA: {respuesta.get('modelVersion', m)}")
+                return json.loads("".join(p.get("text", "") for p in partes))["ofertas"]
+            except Exception as ex:
+                print(f"  ! Gemini {m} no disponible: {str(ex)[:120]}")
+        time.sleep(60)
+    raise RuntimeError("Gemini no respondió con ningún modelo")
 
 
-# ---------- mensajes e historial ----------
-
-def armar_mensajes(ofertas, encabezado):
-    e = lambda s: html.escape(str(s or ""), quote=True)
-    util = lambda x: x and str(x).strip().lower() != "no indica"
-    mensajes, actual = [], encabezado
-    for i, o in enumerate(ofertas, 1):
-        datos = " · ".join(str(x) for x in (o.get("empresa"), o.get("ubicacion"), o.get("modalidad")) if util(x))
-        bloque = f"\n\n<b>{i}. {e(o['titulo'])}</b>\n"
-        bloque += (e(datos) + "\n" if datos else "")
-        detalle = o.get("motivo") or o.get("descripcion")
-        bloque += (e(detalle) + "\n" if detalle else "")
-        bloque += f'<a href="{e(o["url"])}">Ver oferta</a>'
-        if len(actual) + len(bloque) > 3900:
-            mensajes.append(actual)
-            actual = bloque.lstrip()
-        else:
-            actual += bloque
-    mensajes.append(actual)
-    return mensajes
-
+# ---------- historial ----------
 
 def guardar_historial(ofertas):
-    nuevo = not os.path.exists(ARCHIVO_HISTORIAL)
-    with open(ARCHIVO_HISTORIAL, "a", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
-        if nuevo:
-            w.writerow(CAMPOS_CSV)
-        fecha = datetime.now(LIMA).strftime("%Y-%m-%d")
-        for o in ofertas:
-            w.writerow([fecha, o.get("puntaje", ""), o.get("titulo", ""), o.get("empresa", ""), o.get("ubicacion", ""),
-                        o.get("modalidad", ""), o.get("motivo", ""), o["url"], "nuevo"])
+    filas = []
+    if os.path.exists(ARCHIVO_HISTORIAL):
+        filas = list(csv.DictReader(open(ARCHIVO_HISTORIAL, encoding="utf-8")))
+    fecha = datetime.now(LIMA).strftime("%Y-%m-%d")
+    for o in ofertas:
+        filas.append({**{k: o.get(k, "") for k in CAMPOS_CSV}, "fecha": fecha, "estado": "nuevo"})
+    with open(ARCHIVO_HISTORIAL, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=CAMPOS_CSV, extrasaction="ignore")
+        w.writeheader()
+        w.writerows({k: fila.get(k, "") or "" for k in CAMPOS_CSV} for fila in filas)
 
 
-def ultimas_ofertas(maximo=15):
+def ultimas_ofertas(maximo):
     if not os.path.exists(ARCHIVO_HISTORIAL):
         return []
     filas = list(csv.DictReader(open(ARCHIVO_HISTORIAL, encoding="utf-8")))
@@ -310,11 +419,13 @@ def main():
     dueno = os.environ.get("TELEGRAM_CHAT_ID", "")
     clave_ia = os.environ.get("GEMINI_API_KEY", "")
     prueba = os.environ.get("PRUEBA") == "1"
+    solo_dueno = os.environ.get("SOLO_DUENO") == "1"
     solo_suscripciones = len(sys.argv) > 1 and sys.argv[1] == "suscripciones"
+    guardar = not (prueba or solo_dueno)
 
     bot = Bot(token) if token else None
     estado = cargar_suscriptores(dueno)
-    if bot and not prueba:
+    if bot and guardar:
         estado = atender_suscripciones(bot, estado, dueno)
         guardar_json(ARCHIVO_SUSCRIPTORES, estado)
     if solo_suscripciones:
@@ -322,37 +433,46 @@ def main():
 
     vistas = leer_json(ARCHIVO_VISTAS, [])
     ya_vistas = set(vistas)
-    candidatas, urls = [], set()
-    for o in computrabajo() + remotive():
-        if o["url"] not in urls and o["url"] not in ya_vistas:
-            urls.add(o["url"])
-            candidatas.append(o)
-    candidatas = candidatas[:MAXIMO_PARA_IA]
-    print(f"Nuevas para revisar: {len(candidatas)}")
-    if not candidatas:
-        return
+    nuevas = [o for o in listado_computrabajo() if o["url"] not in ya_vistas]
+    candidatas = [o for o in nuevas if parece_practica_ti(o)][:MAXIMO_A_LEER]
+    print(f"Nuevas: {len(nuevas)}; parecen prácticas de TI: {len(candidatas)}")
 
-    if not clave_ia:
-        sys.exit("Falta GEMINI_API_KEY")
-    evaluadas = evaluar_con_ia(candidatas, clave_ia)
-    buenas = sorted((o for o in evaluadas if float(o.get("puntaje", 0)) >= PUNTAJE_MINIMO),
-                    key=lambda o: -float(o["puntaje"]))
-    print(f"La IA devolvió {len(evaluadas)}; con {PUNTAJE_MINIMO}+ puntos: {len(buenas)}")
+    buenas = []
+    if candidatas:
+        if not clave_ia:
+            sys.exit("Falta GEMINI_API_KEY")
+        for o in candidatas:
+            o["detalle"] = leer_detalle(o)
+            time.sleep(1)
+        evaluadas = {o["url"]: o for o in evaluar_con_ia(candidatas, clave_ia)}
+        for o in candidatas:
+            ia = evaluadas.get(o["url"])
+            if ia and float(ia.get("puntaje") or 0) >= PUNTAJE_MINIMO:
+                buenas.append({**o, **{k: v for k, v in ia.items() if v not in (None, "")}, "publicada": o["publicada"]})
+        buenas.sort(key=lambda o: (-float(o["puntaje"]), dias_publicada(o.get("publicada")) or 0))
+        print(f"La IA evaluó {len(evaluadas)}; con {PUNTAJE_MINIMO}+ puntos: {len(buenas)}")
 
     if prueba:
-        for o in buenas[:10]:
-            print(" -", o.get("puntaje", ""), o["titulo"], "|", o.get("empresa", ""), "|", o.get("motivo", ""))
-        print("PRUEBA=1: no se envía nada ni se guarda el historial")
+        for o in buenas:
+            print("\n" + tarjeta(o, 1))
+        print("\nPRUEBA=1: no se envía nada ni se guarda el historial")
         return
 
     if buenas:
-        hoy = datetime.now(LIMA).strftime("%d/%m/%Y")
-        encabezado = f"<b>💼 {len(buenas)} ofertas de prácticas y junior TI · {hoy}</b>"
-        enviar_a_todos(bot, estado, armar_mensajes(buenas, encabezado), dueno)
-        guardar_historial(buenas)
-        guardar_json(ARCHIVO_SUSCRIPTORES, estado)
+        destinos = [dueno] if solo_dueno else list(estado["chats"])
+        enviados = 0
+        for chat_id in destinos:
+            if enviar_resumen(bot, chat_id, buenas, encabezado_diario(buenas)):
+                enviados += 1
+            elif chat_id != dueno:
+                estado["chats"].pop(chat_id, None)
+        print(f"Resumen enviado a {enviados} personas")
 
-    guardar_json(ARCHIVO_VISTAS, (vistas + [o["url"] for o in candidatas])[-MAXIMO_VISTAS:])
+    if guardar:
+        if buenas:
+            guardar_historial(buenas)
+            guardar_json(ARCHIVO_SUSCRIPTORES, estado)
+        guardar_json(ARCHIVO_VISTAS, (vistas + [o["url"] for o in nuevas])[-MAXIMO_VISTAS:])
 
 
 if __name__ == "__main__":
