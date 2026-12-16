@@ -17,6 +17,18 @@ Bot de Telegram abierto: **cualquier persona que le escriba `/start`** recibe ca
 
 El Worker se despliega solo en Cloudflare con cada push a `main` (repo conectado en Workers → Settings → Builds; configuración en `wrangler.jsonc`).
 
+## Comandos del bot
+
+| Comando | Qué hace |
+|---|---|
+| `/start` | Suscribe y envía la bienvenida con 5 prácticas recientes |
+| `/ultimas` | Las 5 mejores prácticas recientes, en tarjetas |
+| `/mas` | Lista con links de todas las prácticas de los últimos 7 días |
+| `/buscar <palabras>` | Filtra esas prácticas (título, empresa, distrito, modalidad, tecnologías…), p. ej. `/buscar python`, `/buscar remoto` |
+| `/stop` | Da de baja |
+
+El menú de comandos de Telegram se configura con `setMyCommands` del bot. Las prácticas que usan estos comandos las sube `buscar.py` al Worker después de cada búsqueda (o a mano con `python buscar.py publicar`).
+
 ## Secrets (Settings → Secrets and variables → Actions)
 
 | Secret | Qué es |
