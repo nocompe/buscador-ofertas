@@ -260,7 +260,9 @@ def enviar_resumen(bot, chat_id, ofertas, encabezado):
 def encabezado_diario(ofertas):
     top = sum(1 for o in ofertas if float(o.get("puntaje") or 0) >= 90)
     linea_top = f"\n🔥 {top} de desarrollo con muy buen encaje" if top else ""
-    return (f"☀️ <b>¡Buenos días! Prácticas del {hoy_bonito()}</b>\n\n"
+    hora = datetime.now(LIMA).hour
+    saludo = "☀️ ¡Buenos días!" if 5 <= hora < 12 else "🌤️ ¡Buenas tardes!" if hora < 19 else "🌙 ¡Buenas noches!"
+    return (f"<b>{saludo} Prácticas del {hoy_bonito()}</b>\n\n"
             f"Encontré <b>{len(ofertas)} prácticas nuevas</b> de sistemas y desarrollo en Lima.{linea_top}\n"
             f"<i>Van de mejor a peor; toca el botón de cada una para postular</i> 👇")
 
