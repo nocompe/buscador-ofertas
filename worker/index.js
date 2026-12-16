@@ -38,6 +38,14 @@ export class Suscriptores extends DurableObject {
     for (const [id, datos] of Object.entries(chats)) await this.ctx.storage.put("chat:" + id, datos);
     return Object.keys(chats).length;
   }
+  // Si alguien toca el mismo comando varias veces seguidas, solo se responde la primera.
+  async permitir(id, tipo, segundos = 60) {
+    const clave = `vez:${id}:${tipo}`;
+    const antes = await this.ctx.storage.get(clave);
+    if (antes && Date.now() - antes < segundos * 1000) return false;
+    await this.ctx.storage.put(clave, Date.now());
+    return true;
+  }
   async guardarUltimas(datos) {
     await this.ctx.storage.put("ultimas", datos);
   }
@@ -78,6 +86,8 @@ async function atender(update, env, bd) {
   if (!m || m.chat?.type !== "private") return;
   const chatId = String(m.chat.id);
   const comando = (m.text || "").trim().split(/\s+/)[0].split("@")[0].toLowerCase();
+  const tipo = comando === "/start" ? "start" : comando === "/stop" || comando === "/baja" ? "stop" : "otro";
+  if (!(await bd.permitir(chatId, tipo))) return;
 
   if (comando === "/start") {
     const nuevo = await bd.suscribir(chatId, m.chat.first_name || "");

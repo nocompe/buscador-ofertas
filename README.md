@@ -4,7 +4,7 @@ Bot de Telegram abierto: **cualquier persona que le escriba `/start`** recibe ca
 
 ## Cómo funciona
 
-- **Cada hora** (`suscripciones.yml`): lee los mensajes del bot. A quien manda `/start` lo suscribe, le da la bienvenida y le envía las últimas ofertas encontradas.
+- **Al instante** (Cloudflare Worker, `worker/index.js`): Telegram le avisa de cada mensaje al bot (webhook). A quien manda `/start` lo suscribe y le envía la bienvenida y las últimas prácticas; `/stop` lo da de baja. Los suscritos se guardan en un Durable Object del Worker. Si alguien repite el mismo comando en menos de 60 s, no se le vuelve a responder.
 - **Cada día a las 8:00 a. m., hora de Lima** (`buscar.yml`):
   1. Junta prácticas de cuatro bolsas y quita las ya vistas (`vistas.json`):
      - **Computrabajo**: 7 búsquedas de practicante de sistemas/TI.
@@ -13,9 +13,9 @@ Bot de Telegram abierto: **cualquier persona que le escriba `/start`** recibe ca
      - **Trabajando.pe**: el feed RSS de su buscador.
   2. Descarta sin IA lo que no es práctica, es de otra carrera, no es de Lima/Callao/remoto o tiene más de 3 semanas.
   3. Lee cada oferta completa y **Gemini** la resume (sueldo, modalidad, qué harás, tecnologías, requisitos) y puntúa (0 a 100).
-  4. Envía las de 70 o más a todos los suscritos, una tarjeta por oferta (si la misma práctica está en dos bolsas va una sola vez), y las anota en `ofertas.csv`.
+  4. Le pide al Worker la lista de suscritos y les envía las de 70 o más, una tarjeta por oferta (si la misma práctica está en dos bolsas va una sola vez). Las anota en `ofertas.csv` y le deja al Worker las 5 mejores para los que se suscriban durante el día.
 
-`suscriptores.json` guarda quién está suscrito (chat ID y nombre de Telegram).
+El Worker se despliega solo en Cloudflare con cada push a `main` (repo conectado en Workers → Settings → Builds; configuración en `wrangler.jsonc`).
 
 ## Secrets (Settings → Secrets and variables → Actions)
 
@@ -24,6 +24,12 @@ Bot de Telegram abierto: **cualquier persona que le escriba `/start`** recibe ca
 | `TELEGRAM_TOKEN` | Token del bot, de @BotFather |
 | `TELEGRAM_CHAT_ID` | Chat ID del dueño (siempre recibe, aunque mande /stop) |
 | `GEMINI_API_KEY` | Clave de https://aistudio.google.com/apikey |
+| `WORKER_URL` | Dirección del Worker (`https://buscador-ofertas.<subdominio>.workers.dev`) |
+| `WORKER_KEY` | Clave para pedirle la lista de suscritos al Worker (igual a su secreto `API_KEY`) |
+
+Secretos del Worker (Cloudflare → Workers → buscador-ofertas → Settings → Variables and Secrets): `TELEGRAM_TOKEN`, `WEBHOOK_SECRET` (el mismo que se pasó a `setWebhook` como `secret_token`) y `API_KEY`.
+
+**Volver al modo sin Worker:** llamar a `deleteWebhook` del bot, quitar `WORKER_URL` de los secrets y restaurar `suscripciones.yml` del historial de git.
 
 ## Usarlo
 
