@@ -110,7 +110,7 @@ MESES = ["", "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "ag
 
 # ---------- utilidades ----------
 
-def pedir(url, datos=None, cabeceras=None, intentos=3, espera=120):
+def pedir(url, datos=None, cabeceras=None, intentos=3, espera=120, metodo=None):
     cab = {"User-Agent": UA, "Accept-Language": "es-PE,es;q=0.9"}
     cab.update(cabeceras or {})
     cuerpo = json.dumps(datos).encode() if datos is not None else None
@@ -118,7 +118,7 @@ def pedir(url, datos=None, cabeceras=None, intentos=3, espera=120):
         cab["Content-Type"] = "application/json"
     for intento in range(1, intentos + 1):
         try:
-            req = urllib.request.Request(url, data=cuerpo, headers=cab)
+            req = urllib.request.Request(url, data=cuerpo, headers=cab, method=metodo)
             with urllib.request.urlopen(req, timeout=espera) as r:
                 return r.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as e:
@@ -179,6 +179,16 @@ class Bot:
                 print(f"  ! chat {chat_id} no disponible ({e.code})")
                 return False
             raise
+
+
+class Worker:
+    """El Worker de Cloudflare guarda a los suscritos y responde /start al instante (ver worker/index.js)."""
+    def __init__(self, url, clave):
+        self.url = url.rstrip("/")
+        self.cabeceras = {"Authorization": f"Bearer {clave}"}
+
+    def llamar(self, metodo, ruta, datos=None):
+        return json.loads(pedir(f"{self.url}/api/{ruta}", datos, self.cabeceras, metodo=metodo) or "null")
 
 
 def cargar_suscriptores(dueno):
@@ -600,12 +610,21 @@ def main():
     guardar = not (prueba or solo_dueno)
 
     bot = Bot(token) if token else None
-    estado = cargar_suscriptores(dueno)
-    if bot and guardar:
-        estado = atender_suscripciones(bot, estado, dueno)
-        guardar_json(ARCHIVO_SUSCRIPTORES, estado)
-    if solo_suscripciones:
-        return
+    worker = Worker(os.environ["WORKER_URL"], os.environ.get("WORKER_KEY", "")) if os.environ.get("WORKER_URL") else None
+    if worker:  # el Worker ya atendió los /start al instante; aquí solo se lee la lista
+        estado = {"chats": worker.llamar("GET", "suscriptores")}
+        if dueno and dueno not in estado["chats"]:
+            estado["chats"][dueno] = {"nombre": "dueño"}
+        print(f"Suscriptores (Worker): {len(estado['chats'])}")
+        if solo_suscripciones:
+            return
+    else:
+        estado = cargar_suscriptores(dueno)
+        if bot and guardar:
+            estado = atender_suscripciones(bot, estado, dueno)
+            guardar_json(ARCHIVO_SUSCRIPTORES, estado)
+        if solo_suscripciones:
+            return
 
     vistas = leer_json(ARCHIVO_VISTAS, [])
     ya_vistas = set(vistas)
@@ -651,12 +670,18 @@ def main():
                 enviados += 1
             elif chat_id != dueno:
                 estado["chats"].pop(chat_id, None)
+                if worker:
+                    worker.llamar("DELETE", f"suscriptores/{chat_id}")
         print(f"Resumen enviado a {enviados} personas")
 
     if guardar:
         if buenas:
             guardar_historial(buenas)
-            guardar_json(ARCHIVO_SUSCRIPTORES, estado)
+            if worker:  # para dárselas a los que se suscriban antes de la próxima búsqueda
+                worker.llamar("PUT", "ultimas", {"fecha": datetime.now(LIMA).strftime("%Y-%m-%d"), "tarjetas": [
+                    {"texto": tarjeta(o, n), "url": o["url"]} for n, o in enumerate(buenas[:5], 1)]})
+            else:
+                guardar_json(ARCHIVO_SUSCRIPTORES, estado)
         guardar_json(ARCHIVO_VISTAS, (vistas + [o["url"] for o in nuevas] + bumeran_nuevas)[-MAXIMO_VISTAS:])
 
 

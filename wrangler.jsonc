@@ -1,0 +1,14 @@
+// Worker del bot de Telegram. Cloudflare lo despliega solo en cada push a main.
+// Secretos (no van aquí): TELEGRAM_TOKEN, WEBHOOK_SECRET, API_KEY.
+{
+  "name": "buscador-ofertas",
+  "main": "worker/index.js",
+  "compatibility_date": "2025-09-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "durable_objects": {
+    "bindings": [{ "name": "SUSCRIPTORES", "class_name": "Suscriptores" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Suscriptores"] }]
+}
