@@ -1,0 +1,37 @@
+name: Suscripciones del bot
+
+on:
+  schedule:
+    - cron: "23 * * * *" # cada hora: atiende /start y /stop
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: buscador-ofertas
+  cancel-in-progress: false
+
+jobs:
+  suscripciones:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Atender /start y /stop
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python3 buscar.py suscripciones
+
+      - name: Guardar suscriptores
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add suscriptores.json 2>/dev/null || true
+          if ! git diff --cached --quiet; then
+            git commit -m "Suscriptores actualizados"
+            git push
+          fi

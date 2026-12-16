@@ -1,8 +1,11 @@
-"""Buscador diario de ofertas de prácticas y puestos junior.
+"""Buscador diario de ofertas de prácticas y puestos junior, con bot de Telegram abierto.
 
-Busca en Computrabajo y Remotive, quita las ofertas ya vistas, la IA (Gemini)
-las puntúa contra el perfil y envía por Telegram las de 70 puntos o más.
-Las ofertas vistas se guardan en vistas.json y las enviadas en ofertas.csv.
+- `python buscar.py`: revisa suscripciones, busca en Computrabajo y Remotive, la IA
+  (Gemini) puntúa las ofertas nuevas y envía las de 70+ a todos los suscritos.
+- `python buscar.py suscripciones`: solo atiende /start y /stop del bot.
+
+Estado en el repo: vistas.json (ofertas ya vistas), ofertas.csv (enviadas),
+suscriptores.json (quién recibe y hasta qué mensaje del bot se leyó).
 """
 import csv
 import html
@@ -28,31 +31,44 @@ PUNTAJE_MINIMO = 70
 MAXIMO_PARA_IA = 80
 MAXIMO_VISTAS = 5000
 
-PERFIL = """Eres un reclutador de TI en Lima, Perú. Evalúas qué tan bien encaja cada oferta de trabajo con este candidato.
+PERFIL = """Eres un reclutador de TI en Lima, Perú. Evalúas qué tan bien encaja cada oferta de trabajo con este perfil buscado.
 
-CANDIDATO: Marco Gonzales, estudiante de Ingeniería de Sistemas en la UTP (desde 2023), vive en Ate, Lima.
-Experiencia: desarrollador en Eless Group (sep 2025 - feb 2026) en un ERP con Laravel, incluido un módulo de asistencia con lector de huella Hikvision; apps móviles propias en Flutter publicadas en Google Play; atención al cliente en Cineplanet.
-Tecnologías: PHP, Laravel, MySQL, JavaScript, HTML/CSS, Flutter, Dart, Firebase, Git/GitHub, integración de APIs e IA (Gemini).
+PERFIL: estudiante de Ingeniería de Sistemas en Lima (vive en Ate), con algo de experiencia como desarrollador en un ERP con Laravel y en apps móviles con Flutter.
+Tecnologías: PHP, Laravel, MySQL, JavaScript, HTML/CSS, Flutter, Dart, Firebase, Git/GitHub, integración de APIs e IA.
 Busca: prácticas preprofesionales o puesto junior en desarrollo de software, soporte o sistemas. En Lima (presencial o híbrido) o 100% remoto.
 
 PUNTAJE (0-100):
-- 85-100: práctica o junior de desarrollo en Lima o remoto, y pide tecnologías que el candidato ya usa.
-- 70-84: práctica o junior de TI/sistemas razonable para él aunque pida otras tecnologías.
+- 85-100: práctica o junior de desarrollo en Lima o remoto, y pide tecnologías del perfil.
+- 70-84: práctica o junior de TI/sistemas razonable aunque pida otras tecnologías.
 - 50-69: relacionado pero con dudas (piden algo de experiencia, otra ciudad, poca información).
 - Menos de 50: senior, más de 2 años de experiencia, otra carrera, fuera de Perú sin remoto, o que no es una oferta.
 
 REGLAS:
 - Devuelve solo los elementos con puntaje de 50 o más.
 - Copia la url exactamente como viene. No inventes empresa, ubicación ni tecnologías: si no se sabe, deja el texto vacío.
-- motivo: una frase corta en español explicando por qué encaja o qué falta.
+- motivo: una frase corta en español que describa la oferta (qué puesto es, qué piden, modalidad o sueldo si se sabe). No hables del candidato.
 - Si ninguna sirve, devuelve una lista vacía."""
+
+BIENVENIDA = (
+    "<b>👋 ¡Listo, ya estás suscrito!</b>\n\n"
+    "Cada mañana te llegarán ofertas de <b>prácticas y puestos junior de sistemas y desarrollo</b> en Lima "
+    "(y algunas remotas), elegidas por una IA entre las publicadas en Computrabajo y Remotive.\n\n"
+    "Si un día no hay ofertas buenas nuevas, no te llega mensaje.\n"
+    "Para dejar de recibirlas, escribe /stop."
+)
+DESPEDIDA = "Listo, ya no recibirás más ofertas. Si quieres volver, escribe /start."
+AYUDA = "Soy un bot que envía ofertas de prácticas y empleos junior de sistemas cada mañana.\n\n/start para suscribirte\n/stop para darte de baja"
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36"
 AQUI = os.path.dirname(os.path.abspath(__file__))
 ARCHIVO_VISTAS = os.path.join(AQUI, "vistas.json")
 ARCHIVO_HISTORIAL = os.path.join(AQUI, "ofertas.csv")
+ARCHIVO_SUSCRIPTORES = os.path.join(AQUI, "suscriptores.json")
 LIMA = timezone(timedelta(hours=-5))
+CAMPOS_CSV = ["fecha", "puntaje", "titulo", "empresa", "ubicacion", "modalidad", "motivo", "url", "estado"]
 
+
+# ---------- utilidades ----------
 
 def pedir(url, datos=None, cabeceras=None, intentos=3):
     cab = {"User-Agent": UA, "Accept-Language": "es-PE,es;q=0.9"}
@@ -65,12 +81,24 @@ def pedir(url, datos=None, cabeceras=None, intentos=3):
             req = urllib.request.Request(url, data=cuerpo, headers=cab)
             with urllib.request.urlopen(req, timeout=90) as r:
                 return r.read().decode("utf-8", errors="replace")
-        except (urllib.error.URLError, TimeoutError) as e:
-            detalle = e.read().decode(errors="replace")[:300] if isinstance(e, urllib.error.HTTPError) else ""
-            print(f"  ! {url.split('?')[0]} intento {intento}: {e} {detalle}")
-            if intento == intentos:
+        except urllib.error.HTTPError as e:
+            if 400 <= e.code < 500 and e.code != 429:
                 raise
-            time.sleep(3 * intento)
+            print(f"  ! {url.split('?')[0][:60]} intento {intento}: {e}")
+        except (urllib.error.URLError, TimeoutError) as e:
+            print(f"  ! {url.split('?')[0][:60]} intento {intento}: {e}")
+        if intento == intentos:
+            raise RuntimeError(f"No se pudo leer {url.split('?')[0][:60]}")
+        time.sleep(3 * intento)
+
+
+def leer_json(ruta, defecto):
+    return json.load(open(ruta, encoding="utf-8")) if os.path.exists(ruta) else defecto
+
+
+def guardar_json(ruta, datos):
+    with open(ruta, "w", encoding="utf-8") as f:
+        json.dump(datos, f, ensure_ascii=False, indent=1)
 
 
 def texto(s):
@@ -82,12 +110,89 @@ def buscar(patron, s):
     return texto(m.group(1)) if m else ""
 
 
+# ---------- Telegram ----------
+
+class Bot:
+    def __init__(self, token):
+        self.base = f"https://api.telegram.org/bot{token}/"
+
+    def llamar(self, metodo, datos):
+        return json.loads(pedir(self.base + metodo, datos))
+
+    def enviar(self, chat_id, texto_html):
+        """Devuelve False si el usuario bloqueó el bot o el chat ya no existe."""
+        try:
+            self.llamar("sendMessage", {"chat_id": chat_id, "text": texto_html, "parse_mode": "HTML",
+                                        "disable_web_page_preview": True})
+            return True
+        except urllib.error.HTTPError as e:
+            if e.code in (400, 403):
+                print(f"  ! chat {chat_id} no disponible ({e.code}), se da de baja")
+                return False
+            raise
+
+
+def cargar_suscriptores(dueno):
+    estado = leer_json(ARCHIVO_SUSCRIPTORES, {"offset": 0, "chats": {}})
+    if dueno and dueno not in estado["chats"]:
+        estado["chats"][dueno] = {"nombre": "dueño", "desde": datetime.now(LIMA).strftime("%Y-%m-%d")}
+    return estado
+
+
+def atender_suscripciones(bot, estado, dueno):
+    """Lee los mensajes nuevos del bot y procesa /start y /stop."""
+    respuesta = bot.llamar("getUpdates", {"offset": estado["offset"], "timeout": 0, "allowed_updates": ["message"]})
+    nuevos = 0
+    for u in respuesta.get("result", []):
+        estado["offset"] = u["update_id"] + 1
+        m = u.get("message") or {}
+        chat = m.get("chat") or {}
+        if chat.get("type") != "private":
+            continue
+        chat_id = str(chat["id"])
+        comando = (m.get("text") or "").strip().split()[0].split("@")[0].lower() if m.get("text") else ""
+        if comando == "/start":
+            ya_estaba = chat_id in estado["chats"]
+            estado["chats"][chat_id] = {"nombre": chat.get("first_name", ""),
+                                        "desde": datetime.now(LIMA).strftime("%Y-%m-%d")}
+            bot.enviar(chat_id, BIENVENIDA)
+            if not ya_estaba:
+                nuevos += 1
+                ultimas = ultimas_ofertas()
+                if ultimas:
+                    for msg in armar_mensajes(ultimas, "<b>📌 Mientras tanto, estas son las últimas ofertas encontradas:</b>"):
+                        bot.enviar(chat_id, msg)
+        elif comando in ("/stop", "/baja"):
+            if chat_id != dueno:
+                estado["chats"].pop(chat_id, None)
+            bot.enviar(chat_id, DESPEDIDA)
+        else:
+            bot.enviar(chat_id, AYUDA)
+    print(f"Suscriptores: {len(estado['chats'])} ({nuevos} nuevos)")
+    return estado
+
+
+def enviar_a_todos(bot, estado, mensajes, dueno):
+    enviados = 0
+    for chat_id in list(estado["chats"]):
+        ok = all(bot.enviar(chat_id, m) for m in mensajes)
+        if ok:
+            enviados += 1
+        elif chat_id != dueno:
+            estado["chats"].pop(chat_id, None)
+        time.sleep(0.05)
+    print(f"Resumen enviado a {enviados} personas")
+
+
+# ---------- fuentes ----------
+
 def computrabajo():
     ofertas = []
     for pagina in PAGINAS_COMPUTRABAJO:
         try:
             contenido = pedir(pagina)
-        except Exception:
+        except Exception as e:
+            print(f"  ! {pagina}: {e}")
             continue
         for bloque in contenido.split('<article class="box_offer')[1:]:
             a = re.search(r'<a[^>]*class="js-o-link[^"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', bloque, re.S)
@@ -110,7 +215,8 @@ def computrabajo():
 def remotive():
     try:
         datos = json.loads(pedir(REMOTIVE))
-    except Exception:
+    except Exception as e:
+        print(f"  ! Remotive: {e}")
         return []
     ofertas = [{
         "url": j["url"],
@@ -122,6 +228,8 @@ def remotive():
     print(f"Remotive: {len(ofertas)} ofertas")
     return ofertas
 
+
+# ---------- IA ----------
 
 def evaluar_con_ia(ofertas, clave):
     modelo = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
@@ -151,27 +259,18 @@ def evaluar_con_ia(ofertas, clave):
     return json.loads("".join(p.get("text", "") for p in partes))["ofertas"]
 
 
-def enviar_telegram(mensajes, token, chat_id):
-    for m in mensajes:
-        pedir(f"https://api.telegram.org/bot{token}/sendMessage", {
-            "chat_id": chat_id, "text": m, "parse_mode": "HTML", "disable_web_page_preview": True,
-        })
+# ---------- mensajes e historial ----------
 
-
-def armar_mensajes(ofertas, con_ia):
+def armar_mensajes(ofertas, encabezado):
     e = lambda s: html.escape(str(s or ""), quote=True)
     util = lambda x: x and str(x).strip().lower() != "no indica"
-    hoy = datetime.now(LIMA).strftime("%d/%m/%Y")
-    titulo = f"<b>💼 {len(ofertas)} ofertas para ti · {hoy}</b>"
-    if not con_ia:
-        titulo += "\n<i>(sin IA: falta la clave de Gemini, van todas las nuevas)</i>"
-    mensajes, actual = [], titulo
+    mensajes, actual = [], encabezado
     for i, o in enumerate(ofertas, 1):
         datos = " · ".join(str(x) for x in (o.get("empresa"), o.get("ubicacion"), o.get("modalidad")) if util(x))
-        puntaje = f" ({o['puntaje']}/100)" if con_ia else ""
-        bloque = f"\n\n<b>{i}. {e(o['titulo'])}</b>{puntaje}\n"
+        bloque = f"\n\n<b>{i}. {e(o['titulo'])}</b>\n"
         bloque += (e(datos) + "\n" if datos else "")
-        bloque += (e(o.get("motivo")) + "\n" if o.get("motivo") else (e(o.get("descripcion")) + "\n" if o.get("descripcion") else ""))
+        detalle = o.get("motivo") or o.get("descripcion")
+        bloque += (e(detalle) + "\n" if detalle else "")
         bloque += f'<a href="{e(o["url"])}">Ver oferta</a>'
         if len(actual) + len(bloque) > 3900:
             mensajes.append(actual)
@@ -187,22 +286,42 @@ def guardar_historial(ofertas):
     with open(ARCHIVO_HISTORIAL, "a", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         if nuevo:
-            w.writerow(["fecha", "puntaje", "titulo", "empresa", "ubicacion", "modalidad", "motivo", "url", "estado"])
+            w.writerow(CAMPOS_CSV)
         fecha = datetime.now(LIMA).strftime("%Y-%m-%d")
         for o in ofertas:
             w.writerow([fecha, o.get("puntaje", ""), o.get("titulo", ""), o.get("empresa", ""), o.get("ubicacion", ""),
                         o.get("modalidad", ""), o.get("motivo", ""), o["url"], "nuevo"])
 
 
+def ultimas_ofertas(maximo=15):
+    if not os.path.exists(ARCHIVO_HISTORIAL):
+        return []
+    filas = list(csv.DictReader(open(ARCHIVO_HISTORIAL, encoding="utf-8")))
+    if not filas:
+        return []
+    ultima_fecha = max(f["fecha"] for f in filas)
+    return [f for f in filas if f["fecha"] == ultima_fecha][:maximo]
+
+
+# ---------- principal ----------
+
 def main():
     token = os.environ.get("TELEGRAM_TOKEN", "")
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "")
+    dueno = os.environ.get("TELEGRAM_CHAT_ID", "")
     clave_ia = os.environ.get("GEMINI_API_KEY", "")
     prueba = os.environ.get("PRUEBA") == "1"
+    solo_suscripciones = len(sys.argv) > 1 and sys.argv[1] == "suscripciones"
 
-    vistas = json.load(open(ARCHIVO_VISTAS, encoding="utf-8")) if os.path.exists(ARCHIVO_VISTAS) else []
+    bot = Bot(token) if token else None
+    estado = cargar_suscriptores(dueno)
+    if bot and not prueba:
+        estado = atender_suscripciones(bot, estado, dueno)
+        guardar_json(ARCHIVO_SUSCRIPTORES, estado)
+    if solo_suscripciones:
+        return
+
+    vistas = leer_json(ARCHIVO_VISTAS, [])
     ya_vistas = set(vistas)
-
     candidatas, urls = [], set()
     for o in computrabajo() + remotive():
         if o["url"] not in urls and o["url"] not in ya_vistas:
@@ -213,31 +332,27 @@ def main():
     if not candidatas:
         return
 
-    if clave_ia:
-        evaluadas = evaluar_con_ia(candidatas, clave_ia)
-        buenas = sorted((o for o in evaluadas if float(o.get("puntaje", 0)) >= PUNTAJE_MINIMO),
-                        key=lambda o: -float(o["puntaje"]))
-        print(f"La IA devolvió {len(evaluadas)}; con {PUNTAJE_MINIMO}+ puntos: {len(buenas)}")
-    else:
-        print("Sin GEMINI_API_KEY: se envían todas las nuevas sin puntaje")
-        buenas = candidatas
+    if not clave_ia:
+        sys.exit("Falta GEMINI_API_KEY")
+    evaluadas = evaluar_con_ia(candidatas, clave_ia)
+    buenas = sorted((o for o in evaluadas if float(o.get("puntaje", 0)) >= PUNTAJE_MINIMO),
+                    key=lambda o: -float(o["puntaje"]))
+    print(f"La IA devolvió {len(evaluadas)}; con {PUNTAJE_MINIMO}+ puntos: {len(buenas)}")
 
     if prueba:
         for o in buenas[:10]:
-            print(" -", o.get("puntaje", ""), o["titulo"], "|", o.get("empresa", ""), "|", o["url"])
+            print(" -", o.get("puntaje", ""), o["titulo"], "|", o.get("empresa", ""), "|", o.get("motivo", ""))
         print("PRUEBA=1: no se envía nada ni se guarda el historial")
         return
 
     if buenas:
-        if not (token and chat_id):
-            sys.exit("Faltan TELEGRAM_TOKEN o TELEGRAM_CHAT_ID")
-        enviar_telegram(armar_mensajes(buenas, bool(clave_ia)), token, chat_id)
+        hoy = datetime.now(LIMA).strftime("%d/%m/%Y")
+        encabezado = f"<b>💼 {len(buenas)} ofertas de prácticas y junior TI · {hoy}</b>"
+        enviar_a_todos(bot, estado, armar_mensajes(buenas, encabezado), dueno)
         guardar_historial(buenas)
-        print(f"Enviadas {len(buenas)} ofertas por Telegram")
+        guardar_json(ARCHIVO_SUSCRIPTORES, estado)
 
-    vistas = (vistas + [o["url"] for o in candidatas])[-MAXIMO_VISTAS:]
-    with open(ARCHIVO_VISTAS, "w", encoding="utf-8") as f:
-        json.dump(vistas, f, ensure_ascii=False, indent=0)
+    guardar_json(ARCHIVO_VISTAS, (vistas + [o["url"] for o in candidatas])[-MAXIMO_VISTAS:])
 
 
 if __name__ == "__main__":
