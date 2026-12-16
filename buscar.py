@@ -4,7 +4,8 @@
   Get on Board y Trabajando.pe, lee cada oferta nueva, la IA (Gemini) la resume y
   puntúa, y envía las de 70+ a todos. Bumeran necesita `pip install playwright` y un
   Chromium (el de Playwright o el Chrome instalado); sin eso se salta esa fuente.
-- `python buscar.py suscripciones`: solo atiende /start y /stop del bot.
+- `python buscar.py suscripciones`: solo atiende /start y /stop del bot (modo sin Worker).
+- `python buscar.py publicar`: solo sube al Worker las prácticas de los últimos 7 días.
 
 Variables útiles para probar: PRUEBA=1 (no envía ni guarda), SOLO_DUENO=1 (envía
 solo al dueño y no guarda nada).
@@ -588,6 +589,29 @@ def guardar_historial(ofertas):
         w.writerows({k: fila.get(k, "") or "" for k in CAMPOS_CSV} for fila in filas)
 
 
+def publicar_en_worker(worker, dias=7, maximo=60):
+    """Le deja al Worker las prácticas enviadas en los últimos días, para /ultimas, /mas y /buscar."""
+    if not os.path.exists(ARCHIVO_HISTORIAL):
+        return
+    desde = (datetime.now(LIMA) - timedelta(days=dias)).strftime("%Y-%m-%d")
+    filas = [f for f in csv.DictReader(open(ARCHIVO_HISTORIAL, encoding="utf-8")) if f["fecha"] >= desde]
+    puntos = lambda f: int(round(float(f.get("puntaje") or 0)))
+    filas.sort(key=lambda f: (f["fecha"], puntos(f)), reverse=True)
+    ofertas, urls = [], set()
+    for f in filas:
+        if f["url"] in urls:
+            continue
+        urls.add(f["url"])
+        ofertas.append({
+            "texto": tarjeta(f, len(ofertas) + 1), "url": f["url"], "titulo": f["titulo"],
+            "empresa": f.get("empresa", ""), "puntaje": puntos(f), "fecha": f["fecha"],
+            "busqueda": " ".join(str(f.get(k) or "") for k in ("titulo", "empresa", "ubicacion", "modalidad", "tipo_practica",
+                                                             "tecnologias", "resumen", "requisitos", "fuente")),
+        })
+    worker.llamar("PUT", "ultimas", {"fecha": datetime.now(LIMA).strftime("%Y-%m-%d"), "ofertas": ofertas[:maximo]})
+    print(f"Worker: {len(ofertas[:maximo])} prácticas de los últimos {dias} días para /ultimas, /mas y /buscar")
+
+
 def ultimas_ofertas(maximo):
     if not os.path.exists(ARCHIVO_HISTORIAL):
         return []
@@ -618,6 +642,8 @@ def main():
         print(f"Suscriptores (Worker): {len(estado['chats'])}")
         if solo_suscripciones:
             return
+        if len(sys.argv) > 1 and sys.argv[1] == "publicar":  # solo vuelve a subir el historial reciente al Worker
+            return publicar_en_worker(worker)
     else:
         estado = cargar_suscriptores(dueno)
         if bot and guardar:
@@ -677,9 +703,8 @@ def main():
     if guardar:
         if buenas:
             guardar_historial(buenas)
-            if worker:  # para dárselas a los que se suscriban antes de la próxima búsqueda
-                worker.llamar("PUT", "ultimas", {"fecha": datetime.now(LIMA).strftime("%Y-%m-%d"), "tarjetas": [
-                    {"texto": tarjeta(o, n), "url": o["url"]} for n, o in enumerate(buenas[:5], 1)]})
+            if worker:  # para /ultimas, /mas, /buscar y los que se suscriban durante el día
+                publicar_en_worker(worker)
             else:
                 guardar_json(ARCHIVO_SUSCRIPTORES, estado)
         guardar_json(ARCHIVO_VISTAS, (vistas + [o["url"] for o in nuevas] + bumeran_nuevas)[-MAXIMO_VISTAS:])

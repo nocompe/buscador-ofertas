@@ -1,26 +1,33 @@
 // Bot de Telegram "jobmatcher" en Cloudflare Workers.
-// - Telegram le avisa al instante de cada mensaje (webhook en /telegram): responde /start y /stop
-//   y guarda a los suscritos en un Durable Object.
-// - GitHub Actions (buscar.py) le pide la lista de suscritos y le deja las últimas prácticas
-//   por /api/..., con la clave API_KEY.
+// - Telegram le avisa al instante de cada mensaje (webhook en /telegram). El bot responde los
+//   comandos y guarda a los suscritos en un Durable Object.
+// - GitHub Actions (buscar.py) le pide la lista de suscritos y le deja las prácticas de los
+//   últimos días por /api/..., con la clave API_KEY.
 // Secretos del Worker: TELEGRAM_TOKEN, WEBHOOK_SECRET, API_KEY.
 import { DurableObject } from "cloudflare:workers";
 
+const COMANDOS =
+  "🔥 /ultimas — las 5 mejores prácticas recientes\n" +
+  "📋 /mas — la lista completa de los últimos días\n" +
+  "🔎 /buscar python — filtra por lo que quieras: <i>remoto</i>, <i>soporte</i>, <i>datos</i>, <i>Claro</i>, <i>Miraflores</i>…\n" +
+  "✋ /stop — dejar de recibirlas";
 const BIENVENIDA =
   "👋 <b>¡Hola! Ya estás suscrito</b>\n\n" +
   "Cada mañana te llegarán <b>prácticas de sistemas, desarrollo y TI en Lima</b>, elegidas por una IA " +
-  "entre las nuevas de Computrabajo, Bumeran y otras bolsas, con sueldo, requisitos y un botón para postular.\n\n" +
-  "📭 Si un día no hay prácticas buenas nuevas, no te llega mensaje.\n" +
-  "✋ Para dejar de recibirlas escribe /stop.";
+  "entre las nuevas de Computrabajo, Bumeran y otras bolsas, con sueldo, requisitos y un botón para postular. " +
+  "Si un día no hay prácticas buenas nuevas, no te llega mensaje.\n\n" + COMANDOS;
 const DESPEDIDA = "Listo, ya no recibirás más prácticas. Si quieres volver, escribe /start. 👋";
-const AYUDA =
-  "🤖 Envío cada mañana prácticas de sistemas, desarrollo y TI en Lima.\n\n" +
-  "/start para suscribirte\n/stop para darte de baja";
+const AYUDA = "🤖 Cada mañana envío prácticas de sistemas, desarrollo y TI en Lima.\n\n/start — suscribirte\n" + COMANDOS;
+const SIN_DATOS = "Todavía no tengo prácticas guardadas. Llegan cada mañana a las 8 a. m. ☀️";
 
 const hoyLima = () => new Date(Date.now() - 5 * 3600e3).toISOString().slice(0, 10);
 const espera = (ms) => new Promise((r) => setTimeout(r, ms));
+const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const normal = (s) => String(s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+const MESES = ["", "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+const fechaCorta = (f) => (f ? `${Number(f.slice(8, 10))} ${MESES[Number(f.slice(5, 7))]}` : "");
 
-// Una sola instancia guarda a todos los suscritos (chat:<id> -> {nombre, desde}) y las últimas prácticas.
+// Una sola instancia guarda a todos los suscritos (chat:<id> -> {nombre, desde}) y las prácticas recientes.
 export class Suscriptores extends DurableObject {
   async suscribir(id, nombre) {
     const nuevo = (await this.ctx.storage.get("chat:" + id)) === undefined;
@@ -38,8 +45,8 @@ export class Suscriptores extends DurableObject {
     for (const [id, datos] of Object.entries(chats)) await this.ctx.storage.put("chat:" + id, datos);
     return Object.keys(chats).length;
   }
-  // Si alguien toca el mismo comando varias veces seguidas, solo se responde la primera.
-  async permitir(id, tipo, segundos = 60) {
+  // Si alguien manda lo mismo varias veces seguidas, solo se responde la primera.
+  async permitir(id, tipo, segundos) {
     const clave = `vez:${id}:${tipo}`;
     const antes = await this.ctx.storage.get(clave);
     if (antes && Date.now() - antes < segundos * 1000) return false;
@@ -49,8 +56,10 @@ export class Suscriptores extends DurableObject {
   async guardarUltimas(datos) {
     await this.ctx.storage.put("ultimas", datos);
   }
+  // Prácticas recientes, de la más nueva y mejor a la peor: [{texto, url, titulo, empresa, puntaje, fecha, busqueda}]
   async ultimas() {
-    return (await this.ctx.storage.get("ultimas")) || null;
+    const datos = await this.ctx.storage.get("ultimas");
+    return datos?.ofertas || datos?.tarjetas || [];
   }
 }
 
@@ -81,28 +90,76 @@ async function enviar(env, chatId, texto, url = null, silencioso = false) {
   await espera(350); // Telegram limita los mensajes seguidos a un mismo chat
 }
 
+async function enviarTarjetas(env, chatId, ofertas) {
+  for (const o of ofertas) await enviar(env, chatId, o.texto, o.url, true);
+}
+
+// Lista compacta con links, partida en mensajes de menos de 4096 caracteres.
+async function enviarLista(env, chatId, titulo, ofertas, desde = 1) {
+  let mensaje = titulo;
+  for (const [i, o] of ofertas.entries()) {
+    const linea =
+      `\n${desde + i}. <a href="${esc(o.url)}">${esc(o.titulo)}</a>` +
+      (o.empresa ? ` · ${esc(o.empresa)}` : "") +
+      (o.puntaje ? ` · ⭐${esc(o.puntaje)}` : "") +
+      (o.fecha ? ` · ${fechaCorta(o.fecha)}` : "");
+    if (mensaje.length + linea.length > 3800) {
+      await enviar(env, chatId, mensaje);
+      mensaje = "";
+    }
+    mensaje += linea;
+  }
+  if (mensaje) await enviar(env, chatId, mensaje);
+}
+
 async function atender(update, env, bd) {
   const m = update.message;
   if (!m || m.chat?.type !== "private") return;
   const chatId = String(m.chat.id);
-  const comando = (m.text || "").trim().split(/\s+/)[0].split("@")[0].toLowerCase();
-  const tipo = comando === "/start" ? "start" : comando === "/stop" || comando === "/baja" ? "stop" : "otro";
-  if (!(await bd.permitir(chatId, tipo))) return;
+  const texto = (m.text || "").trim();
+  const comando = texto.split(/\s+/)[0].split("@")[0].toLowerCase();
+  const consulta = texto.slice(texto.split(/\s+/)[0].length).trim();
+
+  const tipo = comando === "/buscar" ? "buscar:" + normal(consulta) : comando.startsWith("/") ? comando : "otro";
+  if (!(await bd.permitir(chatId, tipo, comando === "/start" ? 60 : 10))) return;
+  console.log(comando || "(texto)", chatId);
 
   if (comando === "/start") {
     const nuevo = await bd.suscribir(chatId, m.chat.first_name || "");
-    console.log("start", chatId, nuevo ? "nuevo" : "ya estaba");
     await enviar(env, chatId, BIENVENIDA);
-    const ultimas = nuevo ? await bd.ultimas() : null;
-    if (ultimas?.tarjetas?.length) {
-      await enviar(env, chatId,
-        `📌 <b>Mientras tanto, estas son las últimas ${ultimas.tarjetas.length} prácticas encontradas</b> 👇`);
-      for (const t of ultimas.tarjetas) await enviar(env, chatId, t.texto, t.url, true);
+    const ofertas = nuevo ? (await bd.ultimas()).slice(0, 5) : [];
+    if (ofertas.length) {
+      await enviar(env, chatId, `📌 <b>Mientras tanto, estas son ${ofertas.length} prácticas recientes</b> 👇`);
+      await enviarTarjetas(env, chatId, ofertas);
     }
   } else if (comando === "/stop" || comando === "/baja") {
     await bd.baja(chatId);
-    console.log("stop", chatId);
     await enviar(env, chatId, DESPEDIDA);
+  } else if (comando === "/ultimas" || comando === "/hoy") {
+    const ofertas = (await bd.ultimas()).slice(0, 5);
+    if (!ofertas.length) return enviar(env, chatId, SIN_DATOS);
+    await enviar(env, chatId, `🔥 <b>Las ${ofertas.length} mejores prácticas recientes</b> 👇\n<i>Para ver todas: /mas</i>`);
+    await enviarTarjetas(env, chatId, ofertas);
+  } else if (comando === "/mas" || comando === "/más" || comando === "/todas") {
+    const ofertas = await bd.ultimas();
+    if (!ofertas.length) return enviar(env, chatId, SIN_DATOS);
+    await enviarLista(env, chatId,
+      `📋 <b>${ofertas.length} prácticas de los últimos días</b>, de la más nueva y mejor a la peor:\n`, ofertas);
+    await enviar(env, chatId, "Toca un título para ver la oferta. Para filtrar: /buscar python, /buscar remoto…");
+  } else if (comando === "/buscar") {
+    if (!consulta) {
+      return enviar(env, chatId, "Escribe qué buscas después del comando, por ejemplo:\n/buscar python\n/buscar remoto\n/buscar soporte");
+    }
+    const palabras = normal(consulta).split(/\s+/).filter(Boolean);
+    const todas = await bd.ultimas();
+    const halladas = todas.filter((o) => palabras.every((p) => normal(o.busqueda || o.texto).includes(p)));
+    if (!halladas.length) {
+      return enviar(env, chatId,
+        `No encontré prácticas recientes con «${esc(consulta)}» 😕\nPrueba con otra palabra o mira todas con /mas.`);
+    }
+    await enviar(env, chatId, `🔎 <b>${halladas.length} práctica${halladas.length > 1 ? "s" : ""} con «${esc(consulta)}»</b> 👇`);
+    await enviarTarjetas(env, chatId, halladas.slice(0, 5));
+    if (halladas.length > 5) await enviarLista(env, chatId, "<b>➕ Y también:</b>", halladas.slice(5), 6);
   } else {
     await enviar(env, chatId, AYUDA);
   }
