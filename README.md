@@ -6,10 +6,14 @@ Bot de Telegram abierto: **cualquier persona que le escriba `/start`** recibe ca
 
 - **Cada hora** (`suscripciones.yml`): lee los mensajes del bot. A quien manda `/start` lo suscribe, le da la bienvenida y le envía las últimas ofertas encontradas.
 - **Cada día a las 8:00 a. m., hora de Lima** (`buscar.yml`):
-  1. Lee 7 búsquedas de practicante en **Computrabajo** y quita las ya vistas (`vistas.json`).
+  1. Junta prácticas de cuatro bolsas y quita las ya vistas (`vistas.json`):
+     - **Computrabajo**: 7 búsquedas de practicante de sistemas/TI.
+     - **Bumeran**: su sitemap lista todos los avisos; se eligen las prácticas de TI y se abren las 25 más nuevas con un Chrome sin ventana (Playwright), porque la página se arma con JavaScript.
+     - **Get on Board**: su API pública (prácticas en Perú o 100 % remotas).
+     - **Trabajando.pe**: el feed RSS de su buscador.
   2. Descarta sin IA lo que no es práctica, es de otra carrera, no es de Lima/Callao/remoto o tiene más de 3 semanas.
   3. Lee cada oferta completa y **Gemini** la resume (sueldo, modalidad, qué harás, tecnologías, requisitos) y puntúa (0 a 100).
-  4. Envía las de 70 o más a todos los suscritos, una tarjeta por oferta, y las anota en `ofertas.csv`.
+  4. Envía las de 70 o más a todos los suscritos, una tarjeta por oferta (si la misma práctica está en dos bolsas va una sola vez), y las anota en `ofertas.csv`.
 
 `suscriptores.json` guarda quién está suscrito (chat ID y nombre de Telegram).
 
@@ -23,8 +27,8 @@ Bot de Telegram abierto: **cualquier persona que le escriba `/start`** recibe ca
 
 ## Usarlo
 
-- **Correrlo ya:** pestaña **Actions** → *Buscador de ofertas* → **Run workflow**.
-- **Cambiar búsquedas:** edita `PAGINAS_COMPUTRABAJO` en `buscar.py`.
+- **Correrlo ya (también desde la app de GitHub en el celular):** pestaña **Actions** → *Buscador de ofertas* → **Run workflow** y elige el modo: `normal` (envía a todos), `solo_dueno` (solo a ti, sin guardar) o `prueba` (no envía nada, solo muestra el resultado en el log).
+- **Cambiar búsquedas:** edita `PAGINAS_COMPUTRABAJO`, `BUSQUEDAS_GETONBRD`, `BUSQUEDAS_TRABAJANDO` o `TI_CLARO` (filtro de Bumeran) en `buscar.py`.
 - **Cambiar el perfil o la exigencia:** edita `PERFIL` y `PUNTAJE_MINIMO` en `buscar.py`.
 - **Probar en tu PC sin enviar nada:** `PRUEBA=1 GEMINI_API_KEY=... python buscar.py`
 - **Ver una muestra solo en tu Telegram, sin guardar nada:** `SOLO_DUENO=1` (más los secrets como variables)
