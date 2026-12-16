@@ -174,6 +174,7 @@ def atender_suscripciones(bot, estado, dueno):
     """Lee los mensajes nuevos del bot y procesa /start y /stop."""
     respuesta = bot.llamar("getUpdates", {"offset": estado["offset"], "timeout": 0, "allowed_updates": ["message"]})
     nuevos = 0
+    respondidos = set()  # si alguien escribe varias veces entre chequeos, se le contesta una sola vez
     for u in respuesta.get("result", []):
         estado["offset"] = u["update_id"] + 1
         m = u.get("message") or {}
@@ -182,6 +183,9 @@ def atender_suscripciones(bot, estado, dueno):
             continue
         chat_id = str(chat["id"])
         comando = (m.get("text") or "").strip().split()[0].split("@")[0].lower() if m.get("text") else ""
+        if (chat_id, comando) in respondidos:
+            continue
+        respondidos.add((chat_id, comando))
         if comando == "/start":
             ya_estaba = chat_id in estado["chats"]
             estado["chats"][chat_id] = {"nombre": chat.get("first_name", ""),
